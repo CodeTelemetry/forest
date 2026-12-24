@@ -29,10 +29,12 @@ attempts with usage and cost. A finite retry can grow within a declared output
 maximum or the remaining declared context window. If capacity is unknown or
 exhausted, planning switches to separately validated JSON chunks or smaller
 independently verifiable actions. JSON is merged only after all numbered chunks
-are present, complete, and conflict-free. Partial JSON and tool actions never
-count as success. There is no fixed project-lifetime step or output-token
-counter; provider, context, project spending, compute, GPU and external
-supervisor limits still apply.
+are present, complete, and conflict-free. One planning result can use 2 to 256
+chunks. A chunk that claims any other total is rejected and changes nothing that
+was already recorded; a result that needs more chunks needs a larger output
+budget per request. Partial JSON and tool actions never count as success. There
+is no fixed project-lifetime step or output-token counter; provider, context,
+project spending, compute, GPU and external supervisor limits still apply.
 The editable `agent_session.json` retains the full versioned scientific state,
 messages, public action summaries, full tool observations, and the exact pending
 action ID. Cumulative accounting lives separately in the original supervisor's
