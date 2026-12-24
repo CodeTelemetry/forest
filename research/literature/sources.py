@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import html
-import ipaddress
 import json
 import os
 from pathlib import Path
 import re
-import socket
 import threading
 import time
 from contextlib import contextmanager
@@ -16,6 +14,8 @@ from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 import httpx
+
+from .public_network import public_addresses, public_client
 
 try:
     import fcntl
@@ -288,9 +288,7 @@ def _public_url(url):
     parsed = urlparse(url)
     if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("Only public HTTP(S) URLs are supported")
-    for _, _, _, _, address in socket.getaddrinfo(parsed.hostname, parsed.port or 443):
-        if not ipaddress.ip_address(address[0]).is_global:
-            raise ValueError("Private/network-local literature URLs are not allowed")
+    public_addresses(parsed.hostname, parsed.port or 443)
 
 
 def download_pdf(url, target):
@@ -299,7 +297,8 @@ def download_pdf(url, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     for _ in range(6):
         _public_url(url)
-        with httpx.stream("GET", url, timeout=45, follow_redirects=False, headers={"User-Agent": "FOREST-research/1.0"}) as response:
+        with public_client(url) as client, client.stream(
+                "GET", url, timeout=45, follow_redirects=False, headers={"User-Agent": "FOREST-research/1.0"}) as response:
             if response.is_redirect:
                 from urllib.parse import urljoin
                 url = urljoin(url, response.headers["location"])
