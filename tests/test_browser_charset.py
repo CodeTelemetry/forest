@@ -1,4 +1,3 @@
-from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -15,11 +14,8 @@ def test_read_page_uses_declared_response_charset(tmp_path, monkeypatch):
         content=html.encode('windows-1251'),
         request=request,
     )
-    @contextmanager
-    def stream(*args, **kwargs):
-        yield response
-
-    monkeypatch.setattr(browser.httpx, 'stream', stream)
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: response))
+    monkeypatch.setattr(browser, 'public_client', lambda url: client)
     monkeypatch.setattr(browser, '_public_url', lambda url: None)
 
     result = browser.read_page('https://example.org/page', tmp_path)

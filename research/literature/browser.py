@@ -2,7 +2,7 @@
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin
-import httpx
+from .public_network import browser_proxy, public_client
 from .sources import _public_url
 
 class TextPage(HTMLParser):
@@ -22,7 +22,7 @@ def read_page(url,output_dir,screenshot=False):
     initial=url; target=Path(output_dir); target.mkdir(parents=True,exist_ok=True)
     for _ in range(6):
         _public_url(url)
-        with httpx.stream('GET',url,follow_redirects=False,timeout=30,headers={'User-Agent':'FOREST-research/1.0'}) as response:
+        with public_client(url) as client,client.stream('GET',url,follow_redirects=False,timeout=30,headers={'User-Agent':'FOREST-research/1.0'}) as response:
             if response.is_redirect: url=urljoin(url,response.headers['location']); continue
             response.raise_for_status(); data=b''
             for chunk in response.iter_bytes():
@@ -48,8 +48,10 @@ def read_page(url,output_dir,screenshot=False):
                     'reading_scope':'public_page_text','trusted_instructions':False}
             if screenshot:
                 from playwright.sync_api import sync_playwright
-                with sync_playwright() as playwright:
-                    browser=playwright.chromium.launch(channel='chrome',headless=True)
+                with browser_proxy(url) as proxy,sync_playwright() as playwright:
+                    # WebRTC sends UDP, which bypasses a proxy unless this policy forbids it.
+                    browser=playwright.chromium.launch(channel='chrome',headless=True,proxy=proxy,
+                                                       args=['--webrtc-ip-handling-policy=disable_non_proxied_udp'])
                     context=browser.new_context(viewport={'width':1440,'height':1000})
                     def restrict(route):
                         try:
