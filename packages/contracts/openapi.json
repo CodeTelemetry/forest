@@ -27305,7 +27305,7 @@
     },
     "/api/runs/{ident}/repository": {
       "get": {
-        "description": "Return repository:null before a source manifest exists. A present manifest must be a bounded valid object with a normalized source URL/ref/directory/transport and a Git commit identity. Expose only those provenance fields, never a credential profile/key.",
+        "description": "Return the source the worker recorded on the run before task code started: a normalized source URL/ref/directory/transport and a Git commit identity. The task-writable repository.json artifact is never read. Return repository:null before that record exists, for runs without a repository, and for older runs whose source cannot be confirmed. Expose only those provenance fields, never a credential profile/key.",
         "operationId": "repository_manifest_api_runs__ident__repository_get",
         "parameters": [
           {

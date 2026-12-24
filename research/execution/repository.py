@@ -8,6 +8,7 @@ import shlex
 import stat
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -248,8 +249,16 @@ def _checkout_identity(path: Path) -> list[int]:
     return [info.st_dev, info.st_ino]
 
 
-def prepare_repository(spec: dict, workspace: Path, output: Path) -> dict:
-    """Clone a new source or retain edits to an already pinned same-run source."""
+def prepare_repository(spec: dict, workspace: Path, output: Path, *, recorded: dict | None = None,
+                       record: Callable[[dict], None] | None = None) -> dict:
+    """Clone a new source or retain edits to an already pinned same-run source.
+
+    Task code can write everything below output, including the receipt and the
+    checkout. recorded is the source the runner persisted for this run: it
+    decides which receipt and commit are accepted. record persists a resolved
+    source before its checkout is published, so a published checkout without a
+    record can only come from a run that predates the record.
+    """
     spec = normalize_repository(spec)
     workspace, output = Path(workspace), Path(output)
     workspace.mkdir(parents=True, exist_ok=True)
@@ -261,8 +270,8 @@ def prepare_repository(spec: dict, workspace: Path, output: Path) -> dict:
         raise RepositoryError("Repository source receipts must be regular files, not symlinks.", "REPOSITORY_SOURCE_MISMATCH")
     expected = {"url": spec["url"], "requested_ref": spec["ref"], "directory": spec["directory"], "transport": spec["transport"]}
     if target.exists():
-        # A completed receipt remains authoritative. A pending receipt only
-        # applies to the specific staged directory that was renamed into place.
+        # A completed receipt takes precedence. A pending receipt only applies
+        # to the specific staged directory that was renamed into place.
         recovering = not manifest_path.exists()
         try:
             if recovering:
@@ -280,6 +289,8 @@ def prepare_repository(spec: dict, workspace: Path, output: Path) -> dict:
                 not isinstance(manifest.get("commit"), str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", manifest["commit"]) or
                 not target.is_dir() or not (target / ".git").is_dir() or (target / ".git").is_symlink()):
             raise RepositoryError("Repository directory does not match this run's source receipt; existing files were preserved.", "REPOSITORY_SOURCE_MISMATCH")
+        if recorded is not None and manifest != recorded:
+            raise RepositoryError("Repository source receipt differs from the source recorded for this run; existing files were preserved.", "REPOSITORY_SOURCE_MISMATCH")
         with tempfile.TemporaryDirectory(prefix="forest-git-") as auth:
             commit = _git(["rev-parse", "--verify", "HEAD^{commit}"], target, _git_environment(Path(auth), None))
         if commit != manifest["commit"]:
@@ -299,7 +310,9 @@ def prepare_repository(spec: dict, workspace: Path, output: Path) -> dict:
         env = _git_environment(auth_dir, profile)
         staged = Path(staging) / "source"
         _git(["clone", "--quiet", "--no-checkout", "--no-tags", "--depth", "1", "--template=" + str(empty_template), "--", spec["url"], str(staged)], workspace, env)
-        _git(["fetch", "--quiet", "--no-tags", "--depth", "1", "origin", spec["ref"]], staged, env)
+        # A recorded commit stays pinned when its checkout was never published
+        # or no longer exists, even if the requested ref has moved since.
+        _git(["fetch", "--quiet", "--no-tags", "--depth", "1", "origin", recorded["commit"] if recorded else spec["ref"]], staged, env)
         commit = _git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], staged, env)
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
             raise RepositoryError("Git did not return a valid source commit.", "GIT_INVALID_COMMIT")
@@ -309,6 +322,9 @@ def prepare_repository(spec: dict, workspace: Path, output: Path) -> dict:
         _git(["config", "core.hooksPath", os.devnull], staged, env)
         _git(["config", "submodule.recurse", "false"], staged, env)
         _git(["remote", "set-url", "origin", spec["url"]], staged, env)
+        manifest = {**expected, "commit": commit}
+        if record is not None:
+            record(manifest)
         if target.exists() or target.is_symlink():
             raise RepositoryError("Repository directory became occupied; existing files were preserved.", "REPOSITORY_DIRECTORY_OCCUPIED")
         try:
@@ -317,7 +333,6 @@ def prepare_repository(spec: dict, workspace: Path, output: Path) -> dict:
             target.mkdir()
         except FileExistsError:
             raise RepositoryError("Repository directory became occupied; existing files were preserved.", "REPOSITORY_DIRECTORY_OCCUPIED") from None
-        manifest = {**expected, "commit": commit}
         try:
             # Persist the actual resolved commit before publishing its checkout.
             _write_manifest(pending_path, {"manifest": manifest, "checkout": _checkout_identity(staged)})
