@@ -244,6 +244,140 @@ def test_truncated_direct_paper_response_restarts_as_audited_json_chunks(tmp_pat
     assert saved['model_requests'] == 4
 
 
+class ScriptEnded(Exception):
+    pass
+
+
+class SplitProvider:
+    """Truncates one response, then submits scripted chunk envelopes in either tool format."""
+
+    config = {}
+
+    def __init__(self, workspace, envelopes, *, native):
+        self.workspace, self.envelopes, self.native_tools = workspace, envelopes, native
+        self.api = 'responses' if native else 'chat_completions'
+        self.earlier_sessions = set(workspace.glob('context_sessions/*'))
+        # steps[n] is the session saved after n submissions; steps[0] precedes the first.
+        self.requests, self.steps = [], []
+
+    def run(self, **options):
+        return context_model_json(self, [{'role': 'system', 'content': 'Return the complete ideas JSON.'},
+                                         {'role': 'user', 'content': 'Propose ideas.'}], self.workspace, **options)
+
+    def complete(self, messages, **kwargs):
+        self.requests.append(messages)
+        usage = {'input_tokens': 100, 'output_tokens': 40, 'cached_input_tokens': 0, 'reasoning_tokens': 0, 'cost': None}
+        if len(self.requests) == 1:
+            raise ProviderError('provider truncated JSON', code='incomplete_response',
+                                incomplete_reason='max_output_tokens', usage=usage)
+        session, = set(self.workspace.glob('context_sessions/*')) - self.earlier_sessions
+        saved = (session / 'session.json').read_text()
+        state = json.loads(saved)
+        self.steps.append({'recovery': state['output_split_recovery'], 'size': len(saved),
+                           'reply': json.loads(state['messages'][-1]['content']) if self.steps else None})
+        if len(self.steps) > len(self.envelopes):
+            raise ScriptEnded
+        arguments = {'result_json': json.dumps(self.envelopes[len(self.steps) - 1])}
+        response = {'usage': usage, 'model': 'contract-model', 'request_id': f'req-{len(self.requests)}', 'elapsed': 0.01}
+        if not self.native_tools:
+            return {**response, 'text': json.dumps({'tool': 'submit_result', 'arguments': arguments})}
+        call = {'name': 'submit_result', 'call_id': f'call-{len(self.requests)}'}
+        return {**response, 'text': '', 'tool_calls': [{**call, 'arguments': arguments}],
+                'output': [{'type': 'function_call', **call, 'arguments': json.dumps(arguments)}]}
+
+
+def chunk(index, total):
+    return {'_forest_chunk': {'index': index, 'total': total}, 'content': {'ideas': [{'id': index}]}}
+
+
+NOTHING_RECORDED = {'attempts': 1, 'received': {}, 'pending': True, 'total': None}
+
+
+@pytest.mark.parametrize('native', [True, False])
+@pytest.mark.parametrize('total', [257, 100_000])
+def test_chunk_total_above_the_limit_is_rejected_without_recording_it(tmp_path, native, total):
+    provider = SplitProvider(tmp_path, [chunk(0, total), chunk(0, 3), chunk(1, total), chunk(1, 3), chunk(2, 3)],
+                             native=native)
+    proposal, _ = provider.run()
+    before, rejected, recorded, rejected_later, _ = provider.steps
+    assert before['recovery'] == rejected['recovery'] == NOTHING_RECORDED
+    assert recorded['recovery'] == {**NOTHING_RECORDED, 'received': {'0': {'ideas': [{'id': 0}]}}, 'total': 3}
+    assert rejected_later['recovery'] == recorded['recovery']
+    for step in (rejected, rejected_later):
+        assert 'total from 2 to 256' in step['reply']['error']
+    # Neither the reply nor the saved session grows with the claimed count.
+    assert max(len(json.dumps(step['reply'])) for step in provider.steps) < 500
+    assert max(step['size'] for step in provider.steps) < 50_000
+    assert proposal == {'ideas': [{'id': 0}, {'id': 1}, {'id': 2}]}
+
+
+@pytest.mark.parametrize('native', [True, False])
+def test_largest_chunk_total_is_recorded_with_a_bounded_reply(tmp_path, native):
+    provider = SplitProvider(tmp_path, [chunk(255, 256), chunk(0, 256)], native=native)
+    with pytest.raises(ScriptEnded):
+        provider.run()
+    _, first, second = provider.steps
+    assert first['reply'] == {'status': 'chunk_recorded', 'next_required_index': 0, 'missing_indices': list(range(16)),
+                              'missing_count': 255, 'total': 256, 'graph_applied': False}
+    assert second['reply'] == {**first['reply'], 'next_required_index': 1, 'missing_indices': list(range(1, 17)),
+                               'missing_count': 254}
+    assert second['recovery']['total'] == 256
+    assert set(second['recovery']['received']) == {'0', '255'}
+
+
+@pytest.mark.parametrize('native', [True, False])
+@pytest.mark.parametrize('total, index', [(True, False), ('2', '0'), (2.0, 0.0), (None, None), (1, -1), (-2, 2)],
+                         ids=['boolean', 'string', 'float', 'null', 'too-small', 'out-of-range'])
+def test_invalid_chunk_numbers_are_rejected_without_recording_them(tmp_path, native, total, index):
+    provider = SplitProvider(tmp_path, [chunk(0, total), chunk(index, 2), chunk(1, 2), chunk(0, 2)], native=native)
+    proposal, _ = provider.run()
+    for step in provider.steps[1:3]:
+        assert step['recovery'] == NOTHING_RECORDED
+        assert step['reply']['error'].startswith('JSON chunk requires')
+    assert proposal == {'ideas': [{'id': 0}, {'id': 1}]}
+
+
+@pytest.mark.parametrize('native', [True, False])
+@pytest.mark.parametrize('order', [[*range(19, -1, -1)], [*range(1, 20, 2), *range(0, 20, 2)]],
+                         ids=['descending', 'interleaved'])
+def test_chunks_merge_in_index_order_whatever_order_they_arrive_in(tmp_path, native, order):
+    provider = SplitProvider(tmp_path, [chunk(index, 20) for index in order], native=native)
+    proposal, aggregate = provider.run()
+    assert proposal == {'ideas': [{'id': index} for index in range(20)]}
+    for submitted, step in enumerate(provider.steps[1:], 1):
+        missing = sorted(order[submitted:])
+        assert step['reply'] == {'status': 'chunk_recorded', 'next_required_index': missing[0],
+                                 'missing_indices': missing[:16], 'missing_count': len(missing),
+                                 'total': 20, 'graph_applied': False}
+    saved = json.loads((Path(aggregate['context_session_path']) / 'session.json').read_text())
+    assert saved['output_split_recovery']['merged_indices'] == list(range(20))
+
+
+@pytest.mark.parametrize('native', [True, False])
+@pytest.mark.parametrize('materials', [None, {'Evidence': 'Recorded evidence.'}], ids=['direct', 'managed'])
+def test_every_split_instruction_states_the_chunk_limit(tmp_path, native, materials):
+    provider = SplitProvider(tmp_path, [], native=native)
+    with pytest.raises(ScriptEnded):
+        provider.run(materials=materials)
+    instruction, footer = [message['content'] for message in provider.requests[1] if '_forest_chunk' in message['content']]
+    assert 'choose N from 2 to 256' in instruction
+    assert 'Choose a total from 2 to 256' in footer
+
+
+def test_earlier_session_with_a_larger_total_stays_a_record(tmp_path):
+    # Sessions are written for inspection and never loaded: a new attempt starts its own recovery.
+    earlier = tmp_path / 'context_sessions' / 'earlier' / 'session.json'
+    earlier.parent.mkdir(parents=True)
+    earlier.write_text(json.dumps({'status': 'planning', 'output_split_recovery': {
+        'attempts': 1, 'received': {'0': {'ideas': [{'id': 'earlier'}]}}, 'pending': True, 'total': 5_000_000}}))
+    original = earlier.read_bytes()
+    provider = SplitProvider(tmp_path, [chunk(0, 2), chunk(1, 2)], native=False)
+    proposal, aggregate = provider.run()
+    assert proposal == {'ideas': [{'id': 0}, {'id': 1}]}
+    assert Path(aggregate['context_session_path']) != earlier.parent
+    assert earlier.read_bytes() == original
+
+
 def test_responses_native_schema_is_reserved_by_request_builder():
     import math
     from research.agents.policy import ensure_research_messages
