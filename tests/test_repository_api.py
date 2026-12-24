@@ -96,24 +96,33 @@ if __name__ == '__main__':
         assert client.get(manifest_endpoint).json()['repository'] is None
         folder = project_dir(pid) / run['output_path']
         folder.mkdir(parents=True)
-        manifest = folder / 'repository.json'
         recorded = {'url': url, 'requested_ref': 'v1.0', 'commit': 'a' * 40,
                     'directory': 'source', 'transport': 'https'}
-        manifest.write_text(json.dumps({**recorded, 'credential': 'private-profile',
-            'identity_file': '/private/key', 'token': 'private-token'}))
-        response = client.get(manifest_endpoint)
-        assert response.status_code == 200, response.text
-        assert response.json()['repository'] == recorded
-        assert 'private' not in response.text
-        manifest.write_text(json.dumps({**recorded, 'commit': 'secret-token'}))
-        response = client.get(manifest_endpoint)
-        assert response.status_code == 422 and 'secret-token' not in response.text
+        # The run artifact is task-writable, so it is not a source by itself.
+        manifest = folder / 'repository.json'
+        manifest.write_text(json.dumps(recorded))
+        assert client.get(manifest_endpoint).json()['repository'] is None
         manifest.unlink()
         outside = project_dir(pid).parent / 'outside-manifest.json'
         outside.write_text(json.dumps(recorded))
         manifest.symlink_to(outside)
-        assert client.get(manifest_endpoint).status_code == 403
-        manifest.unlink()
+        assert client.get(manifest_endpoint).json()['repository'] is None
+
+        def record(source):
+            with Session.begin() as session:
+                session.get(TaskRun, run['id']).resource = {'repository_source': source}
+
+        record({**recorded, 'credential': 'private-profile',
+                'identity_file': '/private/key', 'token': 'private-token'})
+        response = client.get(manifest_endpoint)
+        assert response.status_code == 200, response.text
+        assert response.json()['repository'] == recorded
+        assert 'private' not in response.text
+        record({**recorded, 'commit': 'secret-token'})
+        response = client.get(manifest_endpoint)
+        assert response.status_code == 422 and 'secret-token' not in response.text
+        response = client.get(f"/api/runs/{run['id']}/diagnostics")
+        assert response.json()['repository'] is None and 'secret-token' not in response.text
         assert client.get('/api/runs/missing/repository').status_code == 404
 
     with TestClient(app, base_url='http://remote.example') as remote:

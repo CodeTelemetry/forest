@@ -19,18 +19,25 @@ def write(path, value):
 def test_command_progress_and_source_keep_real_receipts_and_redact_credentials(tmp_path):
     write(tmp_path / 'execution.json', {'command': ['curl', '--token', 'private-value',
         '-H', 'Authorization: Bearer other-private'], 'status': 'running', 'started_at': 10})
-    write(tmp_path / 'repository.json', {'url': 'https://github.com/owner/repo.git',
-        'requested_ref': 'main', 'commit': 'a' * 40, 'directory': 'source', 'transport': 'https',
+    source = {'url': 'https://github.com/owner/repo.git', 'requested_ref': 'main', 'commit': 'a' * 40,
+              'directory': 'source', 'transport': 'https'}
+    write(tmp_path / 'repository.json', {**source, 'commit': 'b' * 40,
         'token': 'must-not-be-returned', 'identity_file': '/private/key'})
     (tmp_path / 'stdout.txt').write_text('real command output\n')
-    result = run_diagnostics(tmp_path, run_id='r1', status='running', config={'repository': {'url': 'example'}, 'env': {'API_TOKEN': 'private-value'}}, resource={'elapsed_seconds': 4})
+    run = {'run_id': 'r1', 'status': 'running', 'resource': {'elapsed_seconds': 4},
+           'config': {'repository': {'url': 'example'}, 'env': {'API_TOKEN': 'private-value'}}}
+    result = run_diagnostics(tmp_path, **run, repository=source)
     assert result['phase'] == 'executing'
-    assert result['repository']['commit'] == 'a' * 40
+    assert result['repository'] == source
     assert result['logs']['bytes'] == len(b'real command output\n')
     output = json.dumps(result)
     assert all(secret not in output for secret in ('private-value', 'other-private', 'must-not-be-returned', '/private/key'))
     assert result['processes'][0]['command'][2] == '[redacted]'
     assert result['observation'] == 'saved_execution_receipts'
+    # Without a source from the runner, the task-writable receipt shows only
+    # that preparation finished. It never fills in the missing source.
+    result = run_diagnostics(tmp_path, **run)
+    assert result['repository'] is None and result['phase'] == 'executing'
 
 
 def test_container_receipt_is_not_mistaken_for_live_poll_or_run_completion(tmp_path):

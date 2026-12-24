@@ -233,7 +233,7 @@ Repository input accepts **only** `url`, `ref`, `directory`, `transport` and
 credential path. SSH preparation requires a worker-side identity/known_hosts
 profile. Submodule/depth/LFS fields are not accepted by the existing input.
 Clone submission queues worker work; `/runs/{id}/repository` reports null until
-the real provenance manifest exists. See [repository inputs](GITHUB_REPOSITORIES.md).
+the worker records the acquired source. See [repository inputs](GITHUB_REPOSITORIES.md).
 
 Verification submission accepts project_id, optional verification node/request
 ID and the declared verification task configuration. Source identity/binding/
@@ -1532,7 +1532,7 @@ Known domain failures: `404` NOT_FOUND; `409` REQUEST_ID_CONFLICT; `422` INVALID
 
 #### `GET /api/runs/{ident}/repository`
 
-Return repository:null before a source manifest exists. A present manifest must be a bounded valid object with a normalized source URL/ref/directory/transport and a Git commit identity. Expose only those provenance fields, never a credential profile/key.
+Return the source the worker recorded on the run before task code started: a normalized source URL/ref/directory/transport and a Git commit identity. The task-writable repository.json artifact is never read. Return repository:null before that record exists, for runs without a repository, and for older runs whose source cannot be confirmed. Expose only those provenance fields, never a credential profile/key.
 
 | Parameter | Location | Type | Required | Default / description |
 | --- | --- | --- | --- | --- |

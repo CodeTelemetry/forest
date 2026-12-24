@@ -320,6 +320,12 @@ def test_postgres_two_workers_enforce_shared_cpu_reservations_across_projects(po
     assert all((h.output(job) / "result.json").is_file() for job in jobs)
 
 
+def test_postgres_worker_updates_keep_the_recorded_repository_source(postgres_workers, tmp_path):
+    from test_repository_provenance import check
+    check(tmp_path, 'concurrent_updates', **{name: postgres_workers.env[name]
+        for name in ('FOREST_DATABASE_URL', 'FOREST_DATA_DIR')})
+
+
 def test_postgres_holds_allocation_until_owner_records_terminal_state(postgres_workers):
     h = postgres_workers
     for worker in h.workers:

@@ -427,12 +427,30 @@ def path_request_graph(graph,scope,node_id,branch_id):
     scoped['branches']=[item for item in graph.get('branches',[]) if item['id'] in branch_ids]
     return scoped
 
+def record_repository_source(project_id,run_id,source):
+    """Persist an acquired source once, before task code can start.
+
+    Run artifacts and result.json are writable by task code. Later attempts, the
+    repository endpoint and diagnostics trust this row instead.
+    """
+    from research.execution.repository import RepositoryError
+    from services.worker.scheduler import _lock_project
+    with Session.begin() as s:
+        # The worker merges live process data into the same JSON column. Take
+        # its project -> run lock order and read the column only afterwards.
+        _lock_project(s,project_id)
+        run=get(s,TaskRun,run_id,for_update=True)
+        if run.resource.get('repository_source',source)!=source:
+            raise RepositoryError('Repository source differs from the source recorded for this run; existing files were preserved.','REPOSITORY_SOURCE_MISMATCH')
+        run.resource={**run.resource,'repository_source':source}
+
 def execute(run_id):
     with Session() as s:
         run=get(s,TaskRun,run_id); pid=run.project_id; project=get(s,Project,pid)
         defaults=project.config.get('agent_execution',{}) if isinstance(project.config,dict) else {}
         if not isinstance(defaults,dict): raise ValueError('project.config.agent_execution must be an object')
         config={**defaults,**(run.config or {})}; kind=run.kind; node_id=run.node_id
+        recorded_source=run.resource.get('repository_source')
         branch=s.get(Branch,run.branch_id) if run.branch_id else s.scalar(select(Branch).where(Branch.project_id==pid,Branch.is_main==True)); branch_workspace=branch.workspace if branch else '.'
         output=safe_path(project_dir(pid),run.output_path); root=project_dir(pid)
         source_workspace=safe_path(root,config.get('_workspace_source_snapshot',branch_workspace))
@@ -471,7 +489,10 @@ def execute(run_id):
         if kind not in ('repository_clone','agent','command','experiment'):
             raise ValueError('Repository sources are supported for agent, command, experiment, and repository_clone tasks')
         config={**config,'repository':normalize_repository(config.get('repository'))}
-        repository_source=prepare_repository(config['repository'],workspace,output)
+        def record(source):
+            nonlocal recorded_source
+            record_repository_source(pid,run_id,source); recorded_source=source
+        repository_source=prepare_repository(config['repository'],workspace,output,recorded=recorded_source,record=record)
     # Entry points run inside this interpreter. Scrub inherited host Git auth
     # references here too, after the host-only repository preparation phase.
     from research.execution.repository import task_environment
@@ -481,7 +502,9 @@ def execute(run_id):
     config={**config,'_context_workspace':str(output/'model_context')}
     if repository_source is not None: config={**config,'_repository_source':repository_source}
     def with_repository(result):
-        return {**result,'repository_source':repository_source} if repository_source is not None else result
+        # A run resumed from before sources were recorded has only a receipt
+        # that task code may have edited. Use its checkout, never certify it.
+        return {**result,'repository_source':recorded_source} if recorded_source is not None else result
     if kind=='repository_clone': return repository_source
     if kind=='agent':
         from research.agents.runtime import run_agent

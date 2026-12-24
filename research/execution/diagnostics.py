@@ -104,11 +104,13 @@ def _process(request, state, identity, *, process_id, backend, observed_at, secr
     return safe
 
 
-def run_diagnostics(folder, *, run_id, status, config=None, resource=None):
+def run_diagnostics(folder, *, run_id, status, config=None, resource=None, repository=None):
     """Receipts describe observed execution, never certify research success.
 
     Container/remote state is the last saved observation; this read endpoint
     does not launch external commands or poll those execution hosts.
+    repository is the source the runner acquired. The task-writable receipt in
+    folder is not a substitute for it.
     """
     root = Path(folder)
     config = config or {}
@@ -153,9 +155,7 @@ def run_diagnostics(folder, *, run_id, status, config=None, resource=None):
         updated = result_path if _regular(result_path, root) else task_path
         processes.append(_process({'command': config.get('command')}, state, {}, process_id=task.get('task_id', 'command'),
                                   backend=kind, observed_at=_mtime(updated), secrets=secrets))
-    repository = _read(root / 'repository.json', root)
-    source = {key: repository[key] for key in ('url', 'ref', 'requested_ref', 'commit', 'directory', 'transport') if key in repository}
-    source = {key: _text(value, secrets) for key, value in source.items() if isinstance(value, str)}
+    source = {key: _text(value, secrets) for key, value in (repository or {}).items()}
     log = root / 'stdout.txt'
     logs = {'bytes': 0, 'updated_at': None}
     try:
@@ -166,7 +166,10 @@ def run_diagnostics(folder, *, run_id, status, config=None, resource=None):
         pass
     phase = status
     if status == 'running':
-        phase = 'preparing_source' if config.get('repository') and not source else 'executing'
+        # A receipt still shows that an older run without a recorded source has
+        # finished preparation. It is a progress hint here, not provenance.
+        prepared = source or _read(root / 'repository.json', root)
+        phase = 'preparing_source' if config.get('repository') and not prepared else 'executing'
     return {'run_id': run_id, 'status': status, 'phase': phase, 'execution_backend': backend,
             'repository': source or None, 'processes': processes,
             'processes_truncated': truncated,

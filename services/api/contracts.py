@@ -771,7 +771,7 @@ operation("patch", "/api/projects/{ident}/objective", "Research", "Replace the e
 operation("post", "/api/projects/{ident}/repositories/clone", "Repositories", "Validate and enqueue a Git checkout",
     "Only repository/request_id top-level fields are accepted. Normalize the input; all Git/network work runs in a worker. A reused request_id must identify the identical normalized repository submission or return 409. Return queued Run.", ref("Run"), body="RepositoryCloneRequest", errors={404: "NOT_FOUND", 409: "REQUEST_ID_CONFLICT", 422: "INVALID_REPOSITORY, INVALID_REQUEST_ID or repository field errors"})
 operation("get", "/api/runs/{ident}/repository", "Repositories", "Read validated checkout provenance",
-    "Return repository:null before a source manifest exists. A present manifest must be a bounded valid object with a normalized source URL/ref/directory/transport and a Git commit identity. Expose only those provenance fields, never a credential profile/key.", ref("RunRepository"), errors={404: "NOT_FOUND", 422: "INVALID_REPOSITORY_MANIFEST"})
+    "Return the source the worker recorded on the run before task code started: a normalized source URL/ref/directory/transport and a Git commit identity. The task-writable repository.json artifact is never read. Return repository:null before that record exists, for runs without a repository, and for older runs whose source cannot be confirmed. Expose only those provenance fields, never a credential profile/key.", ref("RunRepository"), errors={404: "NOT_FOUND", 422: "INVALID_REPOSITORY_MANIFEST"})
 operation("get", "/api/runs/{ident}/diagnostics", "Runs", "Inspect saved command and process receipts",
     "Return bounded/redacted saved local/container/remote receipts, log size/update time and source provenance. Only valid local process identities can add process_alive; remote/container status is the last saved observation and remote_state_is_live=false. This endpoint does not start Git/Docker/SSH/model operations.", ref("RunDiagnostics"), errors={404: "NOT_FOUND"})
 operation("get", "/api/runs/{ident}/verification", "Verification", "Read current source-bound verification",
@@ -1157,7 +1157,7 @@ Repository input accepts **only** `url`, `ref`, `directory`, `transport` and
 credential path. SSH preparation requires a worker-side identity/known_hosts
 profile. Submodule/depth/LFS fields are not accepted by the existing input.
 Clone submission queues worker work; `/runs/{id}/repository` reports null until
-the real provenance manifest exists. See [repository inputs](GITHUB_REPOSITORIES.md).
+the worker records the acquired source. See [repository inputs](GITHUB_REPOSITORIES.md).
 
 Verification submission accepts project_id, optional verification node/request
 ID and the declared verification task configuration. Source identity/binding/
