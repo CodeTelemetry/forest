@@ -858,6 +858,51 @@ def case_file_revision_and_escape(client, app):
     assert client.get(endpoint, params={"path": "code/train.py"}).status_code == 404
 
 
+def download_run_outputs(client, names, content):
+    """Return how a browser is told to treat each saved run output."""
+    project = create(client)
+    folder = "runs/example/workspace"
+    workspace = Path(os.environ["FOREST_DATA_DIR"]) / "projects" / project["id"] / folder
+    workspace.mkdir(parents=True)
+    downloads = {}
+    for name in names:
+        (workspace / name).write_bytes(content)
+        response = client.get(f"/api/projects/{project['id']}/download", params={"path": f"{folder}/{name}"})
+        assert response.status_code == 200 and response.content == content
+        assert response.headers["x-content-type-options"] == "nosniff"
+        downloads[name] = (response.headers["content-type"].split(";")[0], response.headers["content-disposition"],
+                           response.headers.get("content-security-policy"))
+    return downloads
+
+
+def case_download_isolates_active_run_outputs(client, app):
+    import mimetypes
+
+    # Host MIME registries map more extensions to markup than Python's own table.
+    mimetypes.add_type("text/html", ".dashboard")
+    mimetypes.add_type("application/xhtml+xml", ".xht")
+    downloads = download_run_outputs(client, (
+        "report.html", "REPORT.HTM", "report.html.gz", "report.dashboard", "page.xht", "figure.svg", "figure.svgz",
+        "data.xml", "style.xsl", "archive.mhtml", "unlisted.format",
+    ), b"<script>fetch('/api/projects')</script>")
+    assert downloads["report.dashboard"][0] == "text/html" and downloads["figure.svgz"][0] == "image/svg+xml"
+    exposed = {name: headers for name, headers in downloads.items()
+               if headers[1:] != (f'attachment; filename="{name}"', "sandbox; default-src 'none'")}
+    assert not exposed, exposed
+
+
+def case_download_keeps_passive_run_outputs_inline(client, app):
+    media_types = {
+        "paper.pdf": "application/pdf", "figure.png": "image/png", "photo.jpg": "image/jpeg",
+        "stdout.txt": "text/plain", "train.py": "text/x-python", "metrics.json": "application/json",
+        "predictions.csv": "text/csv", "table.tsv": "text/tab-separated-values",
+        "speech.mp3": "audio/mpeg", "rollout.mp4": "video/mp4",
+    }
+    changed = {name: headers for name, headers in download_run_outputs(client, media_types, b"saved bytes").items()
+               if headers != (media_types[name], f'inline; filename="{name}"', None)}
+    assert not changed, changed
+
+
 def case_delete_recreate_invalidates_stale_file_revisions(client, app):
     project = create(client)
     endpoint = f"/api/projects/{project['id']}/file"

@@ -15,6 +15,9 @@ RENAMED_FILE_REVISION_ORIGIN='renamed'
 FILE_REVISION_TOMBSTONE_ORIGINS=frozenset((
     DELETED_FILE_REVISION_ORIGIN, RENAMED_FILE_REVISION_ORIGIN,
 ))
+# Runs, imports and uploads supply workspace bytes. A browser that displays them
+# must not run their script or treat them as part of the FOREST origin.
+UNTRUSTED_CONTENT_POLICY="sandbox; default-src 'none'"
 
 def effective_file_origin(origin, fallback):
     """Return provenance for current bytes, not a retained path tombstone."""

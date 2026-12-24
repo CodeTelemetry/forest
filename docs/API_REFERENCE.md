@@ -670,7 +670,7 @@ Known domain failures: `400` INVALID_ARCHIVE, UNSAFE_ARCHIVE or graph validation
 
 #### `GET /api/projects/{ident}/download`
 
-FileResponse with inline Content-Disposition and the file's basename. Content type depends on its filename; use the response bytes/blob, not JSON. No text-size limit is applied here.
+FileResponse with the file's basename. PDF, JSON, common raster images, audio, video, plain text, CSV/TSV, Markdown, Python, shell, diff and TeX/BibTeX files have an inline Content-Disposition. Every other type, including HTML, SVG and XML, is an attachment with a sandbox Content-Security-Policy, so opening a workspace file cannot run its script with the FOREST origin. Content type depends on its filename; use the response bytes/blob, not JSON. No text-size limit is applied here.
 
 | Parameter | Location | Type | Required | Default / description |
 | --- | --- | --- | --- | --- |

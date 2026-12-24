@@ -15,6 +15,7 @@ import math
 import warnings
 from datetime import date, datetime
 from decimal import Decimal
+from mimetypes import guess_type
 from numbers import Integral, Real
 from pathlib import Path
 from fastapi import APIRouter, UploadFile, File, Body, Query, HTTPException
@@ -37,6 +38,14 @@ router=APIRouter()
 _FILE_CURSOR_TTL=600
 _FILE_CURSOR_LIMIT=256
 _EXPORT_MAX_FILE_BYTES=100*1024*1024
+# Browsers display these types, audio and video without running anything from the file.
+# HTML, SVG and XML can run script with the FOREST origin, so all others are downloaded.
+_PASSIVE_MEDIA_TYPES=frozenset((
+    'application/json','application/pdf',
+    'image/avif','image/bmp','image/gif','image/jpeg','image/png','image/tiff','image/webp',
+    'text/csv','text/markdown','text/plain','text/tab-separated-values',
+    'text/x-bibtex','text/x-diff','text/x-python','text/x-sh','text/x-tex',
+))
 _FILE_CURSOR_LOCK=threading.RLock()
 _FILE_CURSORS=OrderedDict()
 
@@ -565,7 +574,12 @@ def rename_file(ident:str,body:dict=Body(...)):
 def download_file(ident:str,path:str):
     p=safe_path(validate_project(ident),path,True)
     if not p.is_file(): error('NOT_FILE','Choose a file')
-    return FileResponse(p,filename=p.name,content_disposition_type='inline')
+    media_type=guess_type(p.name)[0] or 'application/octet-stream'
+    # The policy is left off passive types because it stops audio and video playback.
+    if media_type in _PASSIVE_MEDIA_TYPES or media_type.startswith(('audio/','video/')):
+        return FileResponse(p,media_type=media_type,filename=p.name,content_disposition_type='inline')
+    return FileResponse(p,media_type=media_type,filename=p.name,content_disposition_type='attachment',
+                        headers={'Content-Security-Policy':UNTRUSTED_CONTENT_POLICY})
 @router.post('/api/projects/{ident}/upload')
 async def upload(ident:str,file:UploadFile=File(...),directory:str='uploads',overwrite:bool=True):
     root=validate_project(ident); p=safe_path(root,directory+'/'+Path(file.filename or 'upload').name)

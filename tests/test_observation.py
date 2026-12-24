@@ -203,7 +203,8 @@ def scenario():
         image_ref=reference(f,scope)
     image_view=resolve(image_ref)
     assert image_view.availability=='available' and image_view.metadata['width']==8
-    assert client.get(image_view.artifact_url).content==image.read_bytes()
+    served=client.get(image_view.artifact_url)
+    assert served.content==image.read_bytes() and served.headers['content-security-policy']=="sandbox; default-src 'none'"
     Image.new('RGB',(9,9)).save(image)
     assert client.get(image_view.artifact_url).status_code==409
     from pypdf import PdfWriter
